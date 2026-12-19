@@ -587,13 +587,13 @@ ${FRAME_EXPAND_SCRIPT}${FRAME_SOUND_SCRIPT}
       var targets = document.querySelectorAll('[data-inf-target="' + data.start + '"]');
       var target = targets.length === 1 ? targets[0] : null;
       if (!target) { post({ type: "revealed", seq: data.seq, offerId: data.offerId }); return; }
-      var ancestor = target.parentElement;
-      while (ancestor) { if (ancestor.tagName === "DETAILS") ancestor.open = true; ancestor = ancestor.parentElement; }
+      openFoldAncestors(target.parentElement);
       resize();
       requestAnimationFrame(function () {
         if (!target.isConnected) { post({type: "revealed", seq: data.seq, offerId: data.offerId}); return; }
         var range = data.span ? annotationRange(target, data.span) : null;
         if (data.span && !range) { post({type: "revealed", seq: data.seq, offerId: data.offerId}); return; }
+        if (range && target.matches(feedbackTextSelector) && openRangeFolds(range)) resize();
         var rect = (range || target).getBoundingClientRect();
         if (!target.getClientRects().length) { post({type: "revealed", seq: data.seq, offerId: data.offerId}); return; }
         document.querySelectorAll("[data-inf-revision-highlight]").forEach(function (el) { el.removeAttribute("data-inf-revision-highlight"); });
@@ -1018,4 +1018,4 @@ ${FRAME_KEYBOARD_SCRIPT}
  * to the script moves it: re-pin it in the same change, or
  * frameBridgeHash.test.ts fails and every frame's CSP blocks the script.
  */
-export const FRAME_BRIDGE_SHA256 = "sha256-9MVwzF+4vZ36Y1KSjPvNvwcwNM+A8xF5OiZE9Kf2Bm8=";
+export const FRAME_BRIDGE_SHA256 = "sha256-uxvYT8/gUyiuDGCRSDKF/RHTsTMgqW2DgQM3d74L/ho=";
