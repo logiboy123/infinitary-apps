@@ -14,6 +14,7 @@ import { TASK_KEY_IN_TEXT } from "../taskKeys";
 import { FRAME_BRIDGE_VERSION, FRAME_LOG_NAME_MAX } from "./bridge";
 import { FRAME_ANNOTATION_SCRIPT } from "./frameAnnotationScript";
 import { FRAME_EXPAND_SCRIPT } from "./frameExpandScript";
+import { FRAME_FEEDBACK_SCRIPT } from "./frameFeedbackScript";
 import { FRAME_FIND_SCRIPT } from "./frameFindScript";
 import { FRAME_FORM_SCRIPT } from "./frameFormScript";
 import { FRAME_HOLD_SCRIPT } from "./frameHoldScript";
@@ -213,6 +214,7 @@ export const FRAME_BRIDGE_SCRIPT = `${CLASSIC_WEBRTC_GUARD}(function () {
   var WRITTEN_MAX = ${CARD_WRITTEN_MAX};
   ${FRAME_ANNOTATION_SCRIPT}
   ${FRAME_FIND_SCRIPT}
+  ${FRAME_FEEDBACK_SCRIPT}
   ${FRAME_VISUAL_SCRIPT}
   var nextId = 1;
   var pending = {};
@@ -903,6 +905,7 @@ ${FRAME_FORM_SCRIPT}
       resizeQueued = false;
       capFigures();
       if (!document.body) return;
+      layoutFeedback();
       refreshSteps();
       var height = document.body.getBoundingClientRect().height;
       var width = document.documentElement.clientWidth;
@@ -926,6 +929,7 @@ ${FRAME_FORM_SCRIPT}
       resize();
       return;
     }
+    layoutFeedback();
     sizeWatch.takeRecords();
     var height = document.body.getBoundingClientRect().height;
     var width = document.documentElement.clientWidth;
@@ -971,6 +975,12 @@ ${FRAME_KEYBOARD_SCRIPT}
   new ResizeObserver(resize).observe(document.documentElement);
   window.addEventListener("resize", resize);
   window.addEventListener("load", resize);
+  document.fonts.addEventListener("loadingdone", function () {
+    feedbackLayouts = new WeakMap();
+    resize();
+  });
+  document.addEventListener("focusout", resize, true);
+  document.addEventListener("selectionchange", resize);
   ["click", "focusin", "input", "keydown"].forEach(function (type) {
     document.addEventListener(type, function () { post({ type: "interaction" }); }, true);
   });
@@ -1008,4 +1018,4 @@ ${FRAME_KEYBOARD_SCRIPT}
  * to the script moves it: re-pin it in the same change, or
  * frameBridgeHash.test.ts fails and every frame's CSP blocks the script.
  */
-export const FRAME_BRIDGE_SHA256 = "sha256-3izK+1mS6RwoJILah23pSzmPb+GGygtACMANSfAz3BE=";
+export const FRAME_BRIDGE_SHA256 = "sha256-9MVwzF+4vZ36Y1KSjPvNvwcwNM+A8xF5OiZE9Kf2Bm8=";
