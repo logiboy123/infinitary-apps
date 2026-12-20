@@ -20,8 +20,6 @@ workflows:
         DD: $HOME/phone-dd
         SWIFT_PACKAGES: $HOME/swift-packages
         OUT: $CM_BUILD_DIR/codemagic-out
-        # Empty: the newest iPhone available. Set to a simulator name, such as "iPhone 17", to pick one.
-        WANT_DEVICE: ""
     cache:
       cache_paths:
         - $HOME/swift-packages
@@ -63,6 +61,8 @@ workflows:
           test -d "$DD/Build/Products/Debug-iphonesimulator/Infinitary.app" || { echo "Build failed; see build.log"; tail -60 "$OUT/build.log"; exit 1; }
 
       - name: Pick and boot an iPhone
+        # The newest iPhone available, or the simulator named by a WANT_DEVICE variable (such as "iPhone 17")
+        # added in Codemagic's environment variables.
         script: |
           set -e
           pick="$(xcrun simctl list devices available -j | node -e '
