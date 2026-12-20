@@ -1,3 +1,9 @@
+import { arch, release } from "node:os";
+import { fittedBody } from "@core/feedback/diagnostics";
+import { writeAskStrip } from "@core/orchestrator/requestStrips";
+import { submitFeedbackWords } from "@shared/vocabulary";
+import type { ForgeWriteAsk } from "@shared/writeAsk";
+import { FEEDBACK_CARD_TITLE, FEEDBACK_ISSUE_TITLE, LONG_FEEDBACK_WORDS } from "../e2e/scenarios/feedbackReport";
 import { createHash, randomBytes } from "node:crypto";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -330,6 +336,9 @@ export async function startPhoneHome(
   };
   const views = new Set<string>();
   const cardRequests: { channel: string; args: unknown }[] = [];
+  const feedbackTaskId = "phone-feedback-proof";
+  const feedbackAskId = "wa000000000859";
+
   const newCards = phoneNewCards(core);
   /** INF-5445 piece 2: each change the phone sent to a card's draft, as it arrived. */
   const draftChanges: unknown[] = [];
@@ -2565,6 +2574,54 @@ export async function startPhoneHome(
           if (!read()) throw new Error(`No card is titled ${title}`);
           await until(() => read()?.currentUpdateSeen === true);
           result = { ok: true };
+          break;
+        }
+        case "POST feedback-preview-proof": {
+          await clearPhoneCards(core);
+          const task = seedTask(core.services.tasks, {
+            id: feedbackTaskId, title: "Report stale checks", status: "idle",
+            shape: { kind: "research", deliverable: "answer" },
+          });
+          const report = fittedBody(LONG_FEEDBACK_WORDS, {
+            app: { version: process.env.INFINITARY_FEEDBACK_FIXTURE_VERSION ?? "0.0.0", channel: "development", install: "development", language: "en" },
+            system: { name: process.platform, release: release(), chip: arch() },
+            computers: [], phones: [], models: [], projectHosts: [],
+          }, "bug", 65_536);
+          if (!report) throw new Error("Could not fit the existing long feedback draft");
+          const feedback: ForgeWriteAsk = {
+            id: feedbackAskId, kind: "github", host: "github.com", place: "GitHub",
+            via: "account", method: "POST", path: "/repos/infinitary-labs/infinitary-apps/issues",
+            body: JSON.stringify({ title: FEEDBACK_ISSUE_TITLE, body: report }),
+            feedback: { kind: "bug", title: FEEDBACK_ISSUE_TITLE, login: "octo-feedback" },
+            at: Date.now(),
+          };
+          core.services.tasks.delivery.keepWriteAsk(task.id, feedback);
+          const cards = core.services.supervisor.cards;
+          cards.emitCrewmateCard(task.id, {
+            id: "feedback-review", title: FEEDBACK_CARD_TITLE,
+            body: "<p>This is the report as it would appear on Infinitary’s public project.</p>" + writeAskStrip(feedback),
+            actions: [
+              { id: "publish", label: submitFeedbackWords(), default: true, effect: { kind: "request_write", ask: feedbackAskId } },
+              { id: "not-now", label: "Not now", declines: true },
+            ],
+          }, task.title, "Test model", "Disposable home");
+          cards.closeOut({ kind: "crewmate", taskId: task.id }, "idle");
+          cards.flushBroadcast();
+          result = { title: FEEDBACK_CARD_TITLE };
+          break;
+        }
+        case "GET feedback-preview-proof": {
+          const ask = core.services.tasks.get(feedbackTaskId)?.delivery?.writeAsks?.find(
+            (one) => one.id === feedbackAskId,
+          );
+          const card = (await core.dispatch("inf:cards:list", [])).find(
+            (one) => one.title === FEEDBACK_CARD_TITLE,
+          );
+          result = {
+            kept: Boolean(ask), sent: ask?.sentAt !== undefined,
+            approvalActions: cardRequests.filter(({ channel }) => channel === "inf:cards:act").length,
+            cardOpen: Boolean(card), publishAvailable: Boolean(card?.actions.find((a) => a.id === "publish")),
+          };
           break;
         }
         case "GET card-state": {

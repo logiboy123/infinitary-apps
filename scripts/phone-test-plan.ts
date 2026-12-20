@@ -89,6 +89,7 @@ export type PhoneDevice = "iphone" | "ipad" | "duo";
 export type PhonePartRow = { name: string; photos: boolean; mac?: boolean; keys?: boolean } & ({ test: string } | { suite: string }) &
   ({ devices?: undefined } | { devices: readonly Exclude<PhoneDevice, "iphone">[]; why: string; hinge?: PhoneHinge });
 export const PHONE_PARTS = [
+  { name: "ios-tap", test: "testFeedbackPreviewNativeProof", photos: false },
   { name: "join-read", test: "testJoinAndRead", photos: false, devices: ["ipad"], why: "its Settings and approvals name This iPad, and turned it shows the wide layout's sidebar beside the stage" },
   { name: "join-activity", test: "testActivityAndCatchUp", photos: false },
   { name: "join-away", test: "testAwayLeaveAndRemoved", photos: false },
