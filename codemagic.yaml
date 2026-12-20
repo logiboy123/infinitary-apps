@@ -88,8 +88,8 @@ workflows:
       - name: Unit tests (InfinitaryTests)
         ignore_failure: true
         script: |
-          set -o pipefail
           test_home="$(mktemp -d)"
+          code=0
           xcodebuild test-without-building \
             -project ios/Infinitary/Infinitary.xcodeproj \
             -scheme Infinitary \
@@ -99,8 +99,9 @@ workflows:
             -only-testing:InfinitaryTests \
             -resultBundlePath "$OUT/InfinitaryTests.xcresult" \
             PHONE_TEST_HOME="$test_home" \
-            2>&1 | tee "$OUT/tests.log" | grep -E "Executed|error:|failed|\*\* TEST" || true
-          code=${PIPESTATUS[0]}
+            > "$OUT/tests.log" 2>&1 || code=$?
+          # Only the test lines: the app's own simulator logs are in tests.log.
+          grep -E "^Test Suite '.*' (passed|failed)|Executed [0-9]+ tests|error: -\[|\*\* TEST" "$OUT/tests.log" | tail -80 || true
           echo "$code" > "$OUT/tests-exit-code"
           echo "Unit tests exit code: $code"
           exit "$code"
@@ -119,6 +120,7 @@ workflows:
           cat "$OUT/toolchain.txt"
           [ -d "$OUT/InfinitaryTests.xcresult" ] && ditto -c -k --keepParent "$OUT/InfinitaryTests.xcresult" "$OUT/InfinitaryTests.xcresult.zip"
           code="$(cat "$OUT/tests-exit-code" 2>/dev/null || echo missing)"
+          grep -E "Executed [0-9]+ tests" "$OUT/tests.log" | tail -1
           if [ "$code" = 0 ]; then echo "Unit tests passed"; else echo "Unit tests failed (exit $code): see tests.log and InfinitaryTests.xcresult"; exit 1; fi
 
     artifacts:
