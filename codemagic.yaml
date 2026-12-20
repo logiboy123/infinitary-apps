@@ -1,0 +1,129 @@
+# Free iOS Simulator check on Codemagic's Mac mini M2 (free personal plan: 250 macOS minutes a month,
+# 120 minutes a build at most, one build at a time; checked on codemagic.io/pricing, Dec 2026).
+#
+# What it does: builds the phone app for the Simulator with no signing (SimulatorTests.xcconfig, so no Apple ID,
+# certificates or profiles), boots an iPhone, runs the InfinitaryTests unit tests, installs and opens the app,
+# and saves a screenshot. Results: the build page in Codemagic, with the screenshot, the test results and the logs
+# as artifacts.
+#
+# It only runs when started by hand (Codemagic > infinitary-apps > Start new build > ios-simulator), so it never
+# spends free minutes on its own. max_build_duration stops a stuck run long before the monthly allowance is gone.
+workflows:
+  ios-simulator:
+    name: iOS Simulator (free, unsigned)
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: latest
+      node: 24
+      vars:
+        DD: $HOME/phone-dd
+        SWIFT_PACKAGES: $HOME/swift-packages
+        OUT: $CM_BUILD_DIR/codemagic-out
+        # Empty: the newest iPhone available. Set to a simulator name, such as "iPhone 17", to pick one.
+        WANT_DEVICE: ""
+    cache:
+      cache_paths:
+        - $HOME/swift-packages
+        - $HOME/Library/pnpm/store
+    scripts:
+      - name: Toolchain
+        script: |
+          set -e
+          mkdir -p "$OUT"
+          node_major="$(node -p 'process.versions.node.split(".")[0]')"
+          if [ "$node_major" != "24" ]; then echo "Expected Node 24, got $(node -v)"; exit 1; fi
+          corepack enable
+          {
+            echo "macOS:  $(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(uname -m)"
+            echo "Xcode:  $(xcodebuild -version | tr '\n' ' ')"
+            echo "Node:   $(node -v)"
+            echo "pnpm:   $(pnpm -v)"
+          } | tee "$OUT/toolchain.txt"
+          xcrun simctl list runtimes available
+
+      - name: pnpm install (no install scripts)
+        script: |
+          set -e
+          # --ignore-scripts skips the Electron download and local codesign preparation: the phone build needs neither.
+          pnpm install --frozen-lockfile --ignore-scripts --store-dir "$HOME/Library/pnpm/store"
+
+      - name: Build for the Simulator (unsigned)
+        script: |
+          set -o pipefail
+          xcodebuild \
+            -project ios/Infinitary/Infinitary.xcodeproj \
+            -scheme Infinitary \
+            -xcconfig ios/Infinitary/SimulatorTests.xcconfig \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$DD" \
+            -clonedSourcePackagesDirPath "$SWIFT_PACKAGES" \
+            ARCHS=arm64 \
+            build-for-testing 2>&1 | tee "$OUT/build.log" | grep -E '^(error|warning: unable)|\*\* (BUILD|TEST BUILD)' || true
+          test -d "$DD/Build/Products/Debug-iphonesimulator/Infinitary.app" || { echo "Build failed; see build.log"; tail -60 "$OUT/build.log"; exit 1; }
+
+      - name: Pick and boot an iPhone
+        script: |
+          set -e
+          pick="$(xcrun simctl list devices available -j | node -e '
+            const d = JSON.parse(require("fs").readFileSync(0)).devices;
+            const want = process.env.WANT_DEVICE;
+            const v = k => (k.match(/iOS-(\d+)-(\d+)/) || [0, 0, 0]).slice(1).map(Number);
+            const keys = Object.keys(d).filter(k => k.includes("iOS")).sort((a, b) => {
+              const [x, y] = [v(a), v(b)]; return y[0] - x[0] || y[1] - x[1]; });
+            for (const k of keys) for (const dev of d[k]) {
+              if (want ? dev.name === want : dev.name.startsWith("iPhone")) {
+                console.log(dev.udid + "\t" + dev.name + "\t" + k.replace(/.*SimRuntime\./, ""));
+                process.exit(0); }
+            }
+            process.exit(1);')" || { echo "No matching iPhone simulator"; exit 1; }
+          IFS=$'\t' read -r udid name runtime <<<"$pick"
+          echo "Booting $name ($runtime) $udid"
+          start=$(date +%s)
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          echo "Simulator: $name ($runtime), booted in $(( $(date +%s) - start ))s" | tee -a "$OUT/toolchain.txt"
+          echo "SIM_UDID=$udid" >> "$CM_ENV"
+
+      - name: Unit tests (InfinitaryTests)
+        ignore_failure: true
+        script: |
+          set -o pipefail
+          test_home="$(mktemp -d)"
+          xcodebuild test-without-building \
+            -project ios/Infinitary/Infinitary.xcodeproj \
+            -scheme Infinitary \
+            -xcconfig ios/Infinitary/SimulatorTests.xcconfig \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath "$DD" \
+            -only-testing:InfinitaryTests \
+            -resultBundlePath "$OUT/InfinitaryTests.xcresult" \
+            PHONE_TEST_HOME="$test_home" \
+            2>&1 | tee "$OUT/tests.log" | grep -E "Executed|error:|failed|\*\* TEST" || true
+          code=${PIPESTATUS[0]}
+          echo "$code" > "$OUT/tests-exit-code"
+          echo "Unit tests exit code: $code"
+          exit "$code"
+
+      - name: Open the app and take a screenshot
+        script: |
+          set -e
+          xcrun simctl install "$SIM_UDID" "$DD/Build/Products/Debug-iphonesimulator/Infinitary.app"
+          xcrun simctl launch "$SIM_UDID" com.getinfinitary.app || echo "App did not launch; the screenshot shows the home screen"
+          sleep 8
+          xcrun simctl io "$SIM_UDID" screenshot "$OUT/iphone-screenshot.png"
+          ls -l "$OUT/iphone-screenshot.png"
+
+      - name: Result
+        script: |
+          cat "$OUT/toolchain.txt"
+          [ -d "$OUT/InfinitaryTests.xcresult" ] && ditto -c -k --keepParent "$OUT/InfinitaryTests.xcresult" "$OUT/InfinitaryTests.xcresult.zip"
+          code="$(cat "$OUT/tests-exit-code" 2>/dev/null || echo missing)"
+          if [ "$code" = 0 ]; then echo "Unit tests passed"; else echo "Unit tests failed (exit $code): see tests.log and InfinitaryTests.xcresult"; exit 1; fi
+
+    artifacts:
+      - codemagic-out/iphone-screenshot.png
+      - codemagic-out/toolchain.txt
+      - codemagic-out/build.log
+      - codemagic-out/tests.log
+      - codemagic-out/InfinitaryTests.xcresult.zip
