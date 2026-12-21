@@ -1,0 +1,98 @@
+name: Feedback preview iOS proof
+
+on:
+  push:
+    branches: [tmp/ios-tap-859-44fe]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-tap:
+    if: github.repository == 'logiboy123/infinitary-apps' && github.ref == 'refs/heads/tmp/ios-tap-859-44fe'
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - name: Build and run the isolated feedback preview journey
+        shell: bash
+        run: |
+          set -euo pipefail
+          reviewed=6d9c6b7575a9857cc8376ad981c6b675823a3195
+          out="$RUNNER_TEMP/feedback-ios-proof"
+          mkdir -p "$out/attachments"
+          scratch=$(mktemp -d "$RUNNER_TEMP/feedback-ios-tap.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          git merge-base --is-ancestor "$reviewed" HEAD
+          expected=$(printf '%s\n' .github/workflows/feedback-ios-proof.yml codemagic.yaml 'ios/Infinitary/InfinitaryUITests/PhoneJourney+FeedbackPreviewProof.swift' scripts/codemagic-ios-tap-proof.sh scripts/phone-test-plan.ts tests/helpers/phoneHome.ts | LC_ALL=C sort)
+          [ "$(git diff --name-only "$reviewed" HEAD | LC_ALL=C sort)" = "$expected" ]
+          for candidate in /Applications/Xcode_27.1.app /Applications/Xcode_27.2.app /Applications/Xcode_27.app; do
+            if [ -d "$candidate/Contents/Developer" ]; then export DEVELOPER_DIR="$candidate/Contents/Developer"; break; fi
+          done
+          {
+            printf 'Reviewed app source: %s\nTest-only commit: %s\n' "$reviewed" "$(git rev-parse HEAD)"
+            sw_vers
+            uname -m
+            xcodebuild -version
+            node --version
+            pnpm --version
+          } | tee "$out/toolchain.txt"
+          grep -Eq '^Xcode 27([.]|$)' "$out/toolchain.txt"
+          [ "$(node -p 'process.versions.node')" = 24.24.0 ]
+          [ "$(pnpm --version)" = 11.1.2 ]
+          xcrun simctl list --json > "$scratch/catalog.json"
+          node --input-type=module - "$scratch/catalog.json" <<'NODE' | tee -a "$out/toolchain.txt"
+          import {readFileSync,writeFileSync} from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          const catalog=JSON.parse(readFileSync(process.argv[2],'utf8'));
+          const file='scripts/phone-pin.json';
+          const pin=JSON.parse(readFileSync(file,'utf8'));
+          const xcode=/^Xcode (27\S*)$/m.exec(execFileSync('xcodebuild',['-version'],{encoding:'utf8'}))?.[1];
+          const preferred=pin.devices.iphone;
+          const devices=['iPhone 16','iPhone 18 Pro','iPhone 17'];
+          const runtimes=catalog.runtimes.filter(r=>r.isAvailable && r.identifier.includes('.iOS-') && /^27\./.test(r.version) && r.buildversion);
+          runtimes.sort((a,b)=>Number(b.buildversion===preferred.iosBuild)-Number(a.buildversion===preferred.iosBuild) || b.version.localeCompare(a.version,'en',{numeric:true}));
+          let picked;
+          for(const runtime of runtimes){
+            const supported=new Set((runtime.supportedDeviceTypes??[]).map(d=>d.identifier));
+            const name=devices.find(name=>catalog.devicetypes.some(d=>d.name===name && supported.has(d.identifier)));
+            if(name){picked={name,ios:runtime.version,iosBuild:runtime.buildversion};break;}
+          }
+          if(!xcode||!picked)throw Error('The runner has no supported Xcode 27 and iOS 27 simulator pair');
+          console.log(`Selected Xcode ${xcode}; ${picked.name}; iOS ${picked.ios} (${picked.iosBuild})`);
+          console.log(`Reviewed pin: Xcode ${pin.xcode}; ${preferred.name}; iOS ${preferred.ios} (${preferred.iosBuild})`);
+          pin.xcode=xcode;
+          pin.devices.iphone=picked;
+          writeFileSync(file,JSON.stringify(pin,null,2)+'\n');
+          NODE
+          pnpm install --frozen-lockfile --ignore-scripts
+          node scripts/apply-skipped-patches.ts
+          node scripts/generate-messages.ts --compiled
+          export INFINITARY_FEEDBACK_FIXTURE_VERSION=$(node -p 'require("./package.json").version')
+          status=0
+          node scripts/test-phone.ts --plan '[{"device":"iphone","part":"ios-tap","round":1}]' --skip-package-tests --simulators 1 --evidence "$scratch/evidence" 2>&1 | tee "$out/ios-tap.log" || status=$?
+          result=$(find "$scratch/evidence" -type d -name phone.xcresult -print -quit 2>/dev/null || true)
+          if [ -n "$result" ]; then
+            xcrun xcresulttool export attachments --path "$result" --output-path "$out/attachments" || { [ "$status" -ne 0 ] || status=1; }
+          fi
+          if [ "$status" -eq 0 ]; then
+            test -s "$out/attachments/manifest.json"
+            test -n "$(find "$out/attachments" -name '*.png' -print -quit)"
+          fi
+          exit "$status"
+      - name: Upload the simulator proof
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: feedback-ios-proof
+          path: ${{ runner.temp }}/feedback-ios-proof/
+          if-no-files-found: error
+          retention-days: 2
