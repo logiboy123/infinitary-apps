@@ -100,6 +100,31 @@ jobs:
           printf '%s\n' "$sim" > "$PROOF_SCRATCH/simulator-id"
           printf 'Booting simulator %s before the build\n' "$sim"
           xcrun simctl boot "$sim"
+      - name: Wait for simulator readiness before Xcode build planning
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/feedback-ios-proof"
+          sim=$(cat "$PROOF_SCRATCH/simulator-id")
+          printf 'Waiting for simulator startup to finish before using build services\n' | tee "$out/boot-before-build.log"
+          xcrun simctl bootstatus "$sim" -b 2>&1 | tee -a "$out/boot-before-build.log"
+          xcrun simctl spawn "$sim" launchctl list >/dev/null
+          printf 'Simulator is ready\n' | tee -a "$out/boot-before-build.log"
+      - name: Check the asset-catalog query that last appeared in the stalled build
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/feedback-ios-proof"
+          printf 'Running the Xcode asset-catalog query with a three-minute deadline\n' | tee "$out/actool-probe.log"
+          node --input-type=module - <<'NODE' 2>&1 | tee -a "$out/actool-probe.log"
+          import {spawnSync} from 'node:child_process';
+          const tool=spawnSync('xcrun',['actool','--print-asset-tag-combinations','--output-format','xml1','ios/Infinitary/InfinitaryApp/Assets.xcassets'],{stdio:'inherit',timeout:180000,killSignal:'SIGKILL'});
+          if(tool.error) throw tool.error;
+          process.exitCode=tool.status??1;
+          NODE
+          printf 'Asset-catalog query completed\n' | tee -a "$out/actool-probe.log"
       - name: Build the unsigned simulator app and XCTest bundle
         timeout-minutes: 29
         shell: bash
@@ -110,9 +135,15 @@ jobs:
           node --input-type=module - "$PROOF_SCRATCH" <<'NODE' 2>&1 | tee -a "$out/build.log"
           import {spawnSync} from 'node:child_process';
           import {join} from 'node:path';
+          import {readFileSync} from 'node:fs';
           import {phoneBuildArguments} from './scripts/phone-build.ts';
           const root=process.argv[2];
-          const p=spawnSync('xcodebuild',phoneBuildArguments(join(root,'DerivedData'),join(root,'Packages')),{stdio:'inherit',env:process.env});
+          const sim=readFileSync(join(root,'simulator-id'),'utf8').trim();
+          if(!/^[0-9A-F-]{36}$/i.test(sim)) throw Error('No prepared simulator identifier');
+          const args=phoneBuildArguments(join(root,'DerivedData'),join(root,'Packages'));
+          args[args.indexOf('-destination')+1]='platform=iOS Simulator,id='+sim;
+          console.log('Building for the already booted simulator '+sim);
+          const p=spawnSync('xcodebuild',args,{stdio:'inherit',env:process.env});
           if(p.error) throw p.error;
           process.exitCode=p.status??1;
           NODE
@@ -152,7 +183,6 @@ jobs:
             if [ -d "$PROOF_SCRATCH/evidence/phone.xcresult" ]; then
               xcrun xcresulttool export attachments --path "$PROOF_SCRATCH/evidence/phone.xcresult" --output-path "$out/attachments" 2>&1 | tee "$out/attachment-export.log"
             fi
-            if [ -f "$PROOF_SCRATCH/simulator-id" ]; then xcrun simctl delete "$(cat "$PROOF_SCRATCH/simulator-id")" || true; fi
           fi
           if [ "${{ job.status }}" = success ]; then
             test -s "$out/attachments/manifest.json" && test -n "$(find "$out/attachments" -name '*.png' -print -quit)" || exit 1
@@ -166,3 +196,15 @@ jobs:
           path: ${{ runner.temp }}/feedback-ios-proof/
           if-no-files-found: error
           retention-days: 2
+        timeout-minutes: 6
+      - name: Delete the disposable simulator after upload
+        if: always()
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          if [ -n "${PROOF_SCRATCH:-}" ] && [ -f "$PROOF_SCRATCH/simulator-id" ]; then
+            xcrun simctl delete "$(cat "$PROOF_SCRATCH/simulator-id")"
+          fi
+concurrency:
+  group: feedback-ios-proof-tmp-ios-tap-859-44fe
+  cancel-in-progress: true
