@@ -5,7 +5,8 @@ out="$PWD/codemagic-out"
 mkdir -p "$out/attachments"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ina14-ios-tap.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
-[ "$(git rev-parse HEAD^1)" = "$expected" ]
+git merge-base --is-ancestor "$expected" HEAD
+[ "${CM_BRANCH:-}" = tmp/ios-tap-859-44fe ]
 changes=$(git diff --name-only "$expected" HEAD | LC_ALL=C sort)
 expected_changes=$(printf '%s\n' codemagic.yaml 'ios/Infinitary/InfinitaryUITests/PhoneJourney+FeedbackPreviewProof.swift' scripts/codemagic-ios-tap-proof.sh scripts/phone-test-plan.ts tests/helpers/phoneHome.ts | LC_ALL=C sort)
 [ "$changes" = "$expected_changes" ]
@@ -15,7 +16,8 @@ expected_changes=$(printf '%s\n' codemagic.yaml 'ios/Infinitary/InfinitaryUITest
   xcodebuild -version
   node --version
 } > "$out/toolchain.txt"
-grep -Fx 'Xcode 27.1' "$out/toolchain.txt"
+cat "$out/toolchain.txt"
+grep -Fx 'Xcode 27.1' "$out/toolchain.txt" >/dev/null
 [ "$(node -p 'process.versions.node')" = 24.24.0 ]
 xcrun simctl list -j > "$scratch/simulators.json"
 node --input-type=module - "$scratch/simulators.json" <<'NODE' | tee -a "$out/toolchain.txt"
@@ -39,7 +41,9 @@ if (chosen !== name) {
 }
 NODE
 corepack enable
-[ "$(pnpm -v)" = 11.1.2 ]
+pnpm_version=$(pnpm -v)
+[ "$pnpm_version" = 11.1.2 ]
+printf 'pnpm %s\n' "$pnpm_version" | tee -a "$out/toolchain.txt"
 export CI=true
 pnpm install --frozen-lockfile --ignore-scripts
 node scripts/apply-skipped-patches.ts

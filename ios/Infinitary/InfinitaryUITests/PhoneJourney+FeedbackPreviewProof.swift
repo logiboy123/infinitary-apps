@@ -63,8 +63,10 @@ extension PhoneJourney {
         picture("feedback-02-at-divider")
 
         var reachedEnd = false
+        var sawFinalParagraph = false
         for step in 1...12 {
             moveCard(towardEnd: true)
+            if onCard(finalParagraph) != nil { sawFinalParagraph = true }
             picture("feedback-03-scroll-\(step)")
             if onCard(destination) != nil {
                 reachedEnd = true
@@ -72,6 +74,7 @@ extension PhoneJourney {
                 break
             }
         }
+        XCTAssertTrue(sawFinalParagraph, "The final paragraph must enter the card viewport")
         XCTAssertTrue(reachedEnd, "Only card swipes should bring the draft ending into view")
         try await verifyUnsent("after scrolling to the end")
 
